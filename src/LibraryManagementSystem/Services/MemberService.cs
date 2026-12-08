@@ -103,7 +103,7 @@ public class MemberService : IMemberService
         {
             return await _memberRepository.DeleteAsync(id);
         }
-        catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 19)
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 547 or 2601 or 2627)
         {
             throw new ValidationException($"Cannot delete member '{member.FullName}' because historical loan records exist for this member. You can deactivate the member instead using the Status button.");
         }

@@ -10,7 +10,35 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.3" />
   </ItemGroup>
+	<ItemGroup>
+		<Compile Update="GUI\MainForm.cs">
+			<SubType>Form</SubType>
+		</Compile>
 
+		<Compile Update="GUI\LoginForm.cs">
+			<SubType>Form</SubType>
+		</Compile>
+
+		<Compile Update="GUI\Dialogs\BookDialog.cs">
+			<SubType>Form</SubType>
+		</Compile>
+
+		<Compile Update="GUI\Dialogs\MemberDialog.cs">
+			<SubType>Form</SubType>
+		</Compile>
+
+		<Compile Update="GUI\Dialogs\BorrowDialog.cs">
+			<SubType>Form</SubType>
+		</Compile>
+
+		<Compile Update="GUI\Dialogs\ReturnDialog.cs">
+			<SubType>Form</SubType>
+		</Compile>
+
+		<Compile Update="GUI\Dialogs\ExecutiveReportDialog.cs">
+			<SubType>Form</SubType>
+		</Compile>
+	</ItemGroup>
 </Project>

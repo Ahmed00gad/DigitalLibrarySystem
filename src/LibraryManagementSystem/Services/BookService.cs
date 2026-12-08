@@ -127,7 +127,7 @@ public class BookService : IBookService
         {
             return await _bookRepository.DeleteAsync(id);
         }
-        catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 19)
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 547 or 2601 or 2627)
         {
             throw new ValidationException($"Cannot delete book '{book.Title}' because historical loan records exist for it. To preserve audit history, books with circulation history cannot be permanently deleted.");
         }

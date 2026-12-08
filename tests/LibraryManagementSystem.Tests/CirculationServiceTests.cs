@@ -35,11 +35,7 @@ public class CirculationServiceTests
     [TestCleanup]
     public void Cleanup()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        if (File.Exists(_dbFile))
-        {
-            try { File.Delete(_dbFile); } catch { }
-        }
+        _context.DropTestDatabase();
     }
 
     [TestMethod]
@@ -194,5 +190,17 @@ public class CirculationServiceTests
         {
             await _circulationService.BorrowBookAsync(7, memberId, 14);
         });
+    }
+    [TestMethod]
+    public async Task BorrowTransaction_InvalidMember_RollsBackInventory()
+    {
+        var before = await _bookRepo.GetByIdAsync(6);
+        Assert.IsNotNull(before);
+        await Assert.ThrowsAsync<ValidationException>(async () =>
+        {
+            await _loanRepo.BorrowAtomicallyAsync(new Loan { BookId=6, MemberId=int.MaxValue, BorrowDate=DateTime.Today, DueDate=DateTime.Today.AddDays(14) });
+        });
+        var after = await _bookRepo.GetByIdAsync(6);
+        Assert.AreEqual(before.CopiesAvailable, after!.CopiesAvailable);
     }
 }

@@ -4,6 +4,8 @@ namespace LibraryManagementSystem.Repositories;
 
 public interface ILoanRepository : IRepository<Loan>
 {
+    Task<int> BorrowAtomicallyAsync(Loan loan);
+    Task ReturnAtomicallyAsync(int loanId, int bookId, DateTime date, decimal fine, bool paid, string? notes);
     Task<IReadOnlyList<Loan>> GetActiveLoansAsync();
     Task<IReadOnlyList<Loan>> GetOverdueLoansAsync();
     Task<IReadOnlyList<Loan>> GetLoansByMemberIdAsync(int memberId);

@@ -1,5 +1,5 @@
 using LibraryManagementSystem.Models;
-using Microsoft.Data.Sqlite;
+using Microsoft.Data.SqlClient;
 
 namespace LibraryManagementSystem.Data;
 
@@ -14,185 +14,95 @@ public class DatabaseInitializer
 
     public async Task InitializeAsync()
     {
+        await _context.EnsureDatabaseAsync();
         using var connection = await _context.OpenConnectionAsync();
-
-        // Enable foreign keys
-        using (var pragmaCmd = connection.CreateCommand())
-        {
-            pragmaCmd.CommandText = "PRAGMA foreign_keys = ON;";
-            await pragmaCmd.ExecuteNonQueryAsync();
-        }
-
-        // Create Tables
-        var schemaSql = @"
-        CREATE TABLE IF NOT EXISTS Books (
-            Id INTEGER PRIMARY KEY AUTOINCREMENT,
-            Title TEXT NOT NULL,
-            Author TEXT NOT NULL,
-            ISBN TEXT UNIQUE,
-            Category TEXT NOT NULL,
-            PublicationYear INTEGER NOT NULL,
-            TotalCopies INTEGER NOT NULL,
-            CopiesAvailable INTEGER NOT NULL,
-            LocationRack TEXT,
-            Description TEXT,
-            CreatedAt TEXT NOT NULL,
-            UpdatedAt TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS Members (
-            Id INTEGER PRIMARY KEY AUTOINCREMENT,
-            FullName TEXT NOT NULL,
-            Email TEXT NOT NULL UNIQUE,
-            PhoneNumber TEXT,
-            MembershipType TEXT NOT NULL,
-            MembershipDate TEXT NOT NULL,
-            MaxBorrowLimit INTEGER NOT NULL,
-            IsActive INTEGER NOT NULL DEFAULT 1,
-            CreatedAt TEXT NOT NULL,
-            UpdatedAt TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS Loans (
-            Id INTEGER PRIMARY KEY AUTOINCREMENT,
-            BookId INTEGER NOT NULL,
-            MemberId INTEGER NOT NULL,
-            BorrowDate TEXT NOT NULL,
-            DueDate TEXT NOT NULL,
-            ReturnDate TEXT,
-            FineAmount REAL NOT NULL DEFAULT 0.0,
-            FinePaid INTEGER NOT NULL DEFAULT 0,
-            IsReturned INTEGER NOT NULL DEFAULT 0,
-            Notes TEXT,
-            CreatedAt TEXT NOT NULL,
-            UpdatedAt TEXT,
-            FOREIGN KEY (BookId) REFERENCES Books(Id) ON DELETE RESTRICT,
-            FOREIGN KEY (MemberId) REFERENCES Members(Id) ON DELETE RESTRICT
-        );
-
-        CREATE TABLE IF NOT EXISTS Settings (
-            Key TEXT PRIMARY KEY,
-            Value TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS Users (
-            Id INTEGER PRIMARY KEY AUTOINCREMENT,
-            Username TEXT NOT NULL UNIQUE,
-            PasswordHash TEXT NOT NULL,
-            FullName TEXT NOT NULL,
-            Role TEXT NOT NULL,
-            IsActive INTEGER NOT NULL DEFAULT 1,
-            CreatedAt TEXT NOT NULL,
-            UpdatedAt TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS IX_Books_ISBN ON Books(ISBN);
-        CREATE INDEX IF NOT EXISTS IX_Books_Category ON Books(Category);
-        CREATE INDEX IF NOT EXISTS IX_Members_Email ON Members(Email);
-        CREATE INDEX IF NOT EXISTS IX_Loans_BookId ON Loans(BookId);
-        CREATE INDEX IF NOT EXISTS IX_Loans_MemberId ON Loans(MemberId);
-        CREATE INDEX IF NOT EXISTS IX_Loans_Status ON Loans(IsReturned, DueDate);
-        CREATE INDEX IF NOT EXISTS IX_Users_Username ON Users(Username);
-        ";
 
         using (var createCmd = connection.CreateCommand())
         {
-            createCmd.CommandText = schemaSql;
+            createCmd.CommandText = SchemaSql;
             await createCmd.ExecuteNonQueryAsync();
         }
-
-        // Upgrade databases created with the old NOT NULL ISBN column.
-        // This preserves IDs and every Loans.BookId reference.
-        await UpgradeOptionalIsbnAsync(connection);
         await SeedDefaultDataAsync(connection);
         await SeedUsersAsync(connection);
     }
+    internal const string SchemaSql = @"
+        IF OBJECT_ID(N'Books', N'U') IS NULL CREATE TABLE Books (
+            Id INT IDENTITY(1,1) PRIMARY KEY,
+            Title NVARCHAR(300) NOT NULL,
+            Author NVARCHAR(200) NOT NULL,
+            ISBN NVARCHAR(50) NULL,
+            Category NVARCHAR(150) NOT NULL,
+            PublicationYear INT NOT NULL,
+            TotalCopies INT NOT NULL,
+            CopiesAvailable INT NOT NULL,
+            LocationRack NVARCHAR(100),
+            Description NVARCHAR(MAX),
+            CreatedAt DATETIME2(7) NOT NULL,
+            UpdatedAt DATETIME2(7)
+        );
 
+        IF OBJECT_ID(N'Members', N'U') IS NULL CREATE TABLE Members (
+            Id INT IDENTITY(1,1) PRIMARY KEY,
+            FullName NVARCHAR(200) NOT NULL,
+            Email NVARCHAR(254) NOT NULL UNIQUE,
+            PhoneNumber NVARCHAR(50),
+            MembershipType NVARCHAR(50) NOT NULL,
+            MembershipDate DATE NOT NULL,
+            MaxBorrowLimit INT NOT NULL,
+            IsActive INT NOT NULL DEFAULT 1,
+            CreatedAt DATETIME2(7) NOT NULL,
+            UpdatedAt DATETIME2(7)
+        );
 
-    // SQLite cannot remove NOT NULL in-place; rebuild only Books in one transaction.
-    // Take a backup of library.db before running a migration on real data.
-    private static async Task UpgradeOptionalIsbnAsync(SqliteConnection connection)
-    {
-        bool isbnRequired = false;
-        using (var info = connection.CreateCommand())
-        {
-            info.CommandText = "PRAGMA table_info(Books);";
-            using var reader = await info.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                if (reader.GetString(1) == "ISBN")
-                {
-                    isbnRequired = reader.GetInt32(3) != 0;
-                    break;
-                }
-            }
-        }
-        if (!isbnRequired) return;
+        IF OBJECT_ID(N'Loans', N'U') IS NULL CREATE TABLE Loans (
+            Id INT IDENTITY(1,1) PRIMARY KEY,
+            BookId INT NOT NULL,
+            MemberId INT NOT NULL,
+            BorrowDate DATE NOT NULL,
+            DueDate DATE NOT NULL,
+            ReturnDate DATE,
+            FineAmount DECIMAL(18,2) NOT NULL DEFAULT 0.0,
+            FinePaid INT NOT NULL DEFAULT 0,
+            IsReturned INT NOT NULL DEFAULT 0,
+            Notes NVARCHAR(MAX),
+            CreatedAt DATETIME2(7) NOT NULL,
+            UpdatedAt DATETIME2(7),
+            FOREIGN KEY (BookId) REFERENCES Books(Id),
+            FOREIGN KEY (MemberId) REFERENCES Members(Id)
+        );
 
-        // Must disable FK checks BEFORE beginning the migration transaction.
-        using (var foreignKeys = connection.CreateCommand())
-        {
-            foreignKeys.CommandText = "PRAGMA foreign_keys = OFF;";
-            await foreignKeys.ExecuteNonQueryAsync();
-        }
+        IF OBJECT_ID(N'Settings', N'U') IS NULL CREATE TABLE Settings (
+            [Key] NVARCHAR(100) PRIMARY KEY,
+            [Value] NVARCHAR(500) NOT NULL
+        );
 
-        try
-        {
-            using var transaction = connection.BeginTransaction();
-            using (var migrate = connection.CreateCommand())
-            {
-                migrate.Transaction = transaction;
-                migrate.CommandText = @"
-                    CREATE TABLE Books_OptionalIsbn_New (
-                        Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        Title TEXT NOT NULL,
-                        Author TEXT NOT NULL,
-                        ISBN TEXT UNIQUE,
-                        Category TEXT NOT NULL,
-                        PublicationYear INTEGER NOT NULL,
-                        TotalCopies INTEGER NOT NULL,
-                        CopiesAvailable INTEGER NOT NULL,
-                        LocationRack TEXT,
-                        Description TEXT,
-                        CreatedAt TEXT NOT NULL,
-                        UpdatedAt TEXT
-                    );
-                    INSERT INTO Books_OptionalIsbn_New
-                        (Id, Title, Author, ISBN, Category, PublicationYear,
-                         TotalCopies, CopiesAvailable, LocationRack, Description, CreatedAt, UpdatedAt)
-                    SELECT Id, Title, Author, NULLIF(TRIM(ISBN), ''), Category,
-                           PublicationYear, TotalCopies, CopiesAvailable,
-                           LocationRack, Description, CreatedAt, UpdatedAt
-                    FROM Books;
-                    DROP TABLE Books;
-                    ALTER TABLE Books_OptionalIsbn_New RENAME TO Books;
-                    CREATE INDEX IF NOT EXISTS IX_Books_ISBN ON Books(ISBN);
-                    CREATE INDEX IF NOT EXISTS IX_Books_Category ON Books(Category);";
-                await migrate.ExecuteNonQueryAsync();
-            }
-            using (var verify = connection.CreateCommand())
-            {
-                verify.Transaction = transaction;
-                verify.CommandText = "PRAGMA foreign_key_check;";
-                using var reader = await verify.ExecuteReaderAsync();
-                if (await reader.ReadAsync())
-                    throw new InvalidOperationException("Database migration cancelled: foreign key check failed.");
-            }
-            transaction.Commit();
-        }
-        finally
-        {
-            using var restore = connection.CreateCommand();
-            restore.CommandText = "PRAGMA foreign_keys = ON;";
-            await restore.ExecuteNonQueryAsync();
-        }
-    }
+        IF OBJECT_ID(N'Users', N'U') IS NULL CREATE TABLE Users (
+            Id INT IDENTITY(1,1) PRIMARY KEY,
+            Username NVARCHAR(100) NOT NULL UNIQUE,
+            PasswordHash NVARCHAR(128) NOT NULL,
+            FullName NVARCHAR(200) NOT NULL,
+            Role NVARCHAR(50) NOT NULL,
+            IsActive INT NOT NULL DEFAULT 1,
+            CreatedAt DATETIME2(7) NOT NULL,
+            UpdatedAt DATETIME2(7)
+        );
 
-    private async Task SeedDefaultDataAsync(SqliteConnection connection)
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Books_ISBN' AND object_id=OBJECT_ID(N'Books')) CREATE INDEX IX_Books_ISBN ON Books(ISBN);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Books_Category' AND object_id=OBJECT_ID(N'Books')) CREATE INDEX IX_Books_Category ON Books(Category);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Members_Email' AND object_id=OBJECT_ID(N'Members')) CREATE INDEX IX_Members_Email ON Members(Email);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Loans_BookId' AND object_id=OBJECT_ID(N'Loans')) CREATE INDEX IX_Loans_BookId ON Loans(BookId);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Loans_MemberId' AND object_id=OBJECT_ID(N'Loans')) CREATE INDEX IX_Loans_MemberId ON Loans(MemberId);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Loans_Status' AND object_id=OBJECT_ID(N'Loans')) CREATE INDEX IX_Loans_Status ON Loans(IsReturned, DueDate);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Users_Username' AND object_id=OBJECT_ID(N'Users')) CREATE INDEX IX_Users_Username ON Users(Username);
+        
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'UX_Books_ISBN' AND object_id=OBJECT_ID(N'Books')) CREATE UNIQUE INDEX UX_Books_ISBN ON Books(ISBN) WHERE ISBN IS NOT NULL;
+";
+
+    private async Task SeedDefaultDataAsync(SqlConnection connection)
     {
         // Check if books exist
         using var countCmd = connection.CreateCommand();
-        countCmd.CommandText = "SELECT COUNT(*) FROM Books;";
+        countCmd.CommandText = "SELECT COUNT(*) FROM Settings WHERE [Key] = 'InitialSeedComplete';";
         var count = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
 
         if (count > 0) return; // Already seeded
@@ -227,16 +137,16 @@ public class DatabaseInitializer
                 insertBook.CommandText = @"
                 INSERT INTO Books (Title, Author, ISBN, Category, PublicationYear, TotalCopies, CopiesAvailable, LocationRack, Description, CreatedAt)
                 VALUES (@t, @a, @i, @c, @y, @tot, @avail, @loc, @d, @created);";
-                insertBook.Parameters.AddWithValue("@t", b.Item1);
-                insertBook.Parameters.AddWithValue("@a", b.Item2);
-                insertBook.Parameters.AddWithValue("@i", b.Item3);
-                insertBook.Parameters.AddWithValue("@c", b.Item4);
-                insertBook.Parameters.AddWithValue("@y", b.Item5);
-                insertBook.Parameters.AddWithValue("@tot", b.Item6);
-                insertBook.Parameters.AddWithValue("@avail", b.Item7);
-                insertBook.Parameters.AddWithValue("@loc", b.Item8);
-                insertBook.Parameters.AddWithValue("@d", b.Item9);
-                insertBook.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                insertBook.Parameters.Add("@t", System.Data.SqlDbType.NVarChar, 300).Value = b.Item1;
+                insertBook.Parameters.Add("@a", System.Data.SqlDbType.NVarChar, 200).Value = b.Item2;
+                insertBook.Parameters.Add("@i", System.Data.SqlDbType.NVarChar, 50).Value = b.Item3;
+                insertBook.Parameters.Add("@c", System.Data.SqlDbType.NVarChar, 150).Value = b.Item4;
+                insertBook.Parameters.Add("@y", System.Data.SqlDbType.Int).Value = b.Item5;
+                insertBook.Parameters.Add("@tot", System.Data.SqlDbType.Int).Value = b.Item6;
+                insertBook.Parameters.Add("@avail", System.Data.SqlDbType.Int).Value = b.Item7;
+                insertBook.Parameters.Add("@loc", System.Data.SqlDbType.NVarChar, 100).Value = b.Item8;
+                insertBook.Parameters.Add("@d", System.Data.SqlDbType.NVarChar, -1).Value = b.Item9;
+                insertBook.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
                 await insertBook.ExecuteNonQueryAsync();
             }
 
@@ -257,13 +167,13 @@ public class DatabaseInitializer
                 insertMember.CommandText = @"
                 INSERT INTO Members (FullName, Email, PhoneNumber, MembershipType, MembershipDate, MaxBorrowLimit, IsActive, CreatedAt)
                 VALUES (@name, @email, @phone, @type, @date, @limit, 1, @created);";
-                insertMember.Parameters.AddWithValue("@name", m.Item1);
-                insertMember.Parameters.AddWithValue("@email", m.Item2);
-                insertMember.Parameters.AddWithValue("@phone", m.Item3);
-                insertMember.Parameters.AddWithValue("@type", m.Item4.ToString());
-                insertMember.Parameters.AddWithValue("@date", DateTime.Today.AddDays(-60).ToString("yyyy-MM-dd"));
-                insertMember.Parameters.AddWithValue("@limit", m.Item5);
-                insertMember.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                insertMember.Parameters.Add("@name", System.Data.SqlDbType.NVarChar, 200).Value = m.Item1;
+                insertMember.Parameters.Add("@email", System.Data.SqlDbType.NVarChar, 254).Value = m.Item2;
+                insertMember.Parameters.Add("@phone", System.Data.SqlDbType.NVarChar, 50).Value = m.Item3;
+                insertMember.Parameters.Add("@type", System.Data.SqlDbType.NVarChar, 50).Value = m.Item4.ToString();
+                insertMember.Parameters.Add("@date", System.Data.SqlDbType.Date).Value = DateTime.Today.AddDays(-60);
+                insertMember.Parameters.Add("@limit", System.Data.SqlDbType.Int).Value = m.Item5;
+                insertMember.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
                 await insertMember.ExecuteNonQueryAsync();
             }
 
@@ -290,16 +200,16 @@ public class DatabaseInitializer
                 insertLoan.CommandText = @"
                 INSERT INTO Loans (BookId, MemberId, BorrowDate, DueDate, ReturnDate, FineAmount, FinePaid, IsReturned, Notes, CreatedAt)
                 VALUES (@bid, @mid, @bdate, @ddate, @rdate, @fine, @paid, @ret, @notes, @created);";
-                insertLoan.Parameters.AddWithValue("@bid", l.Item1);
-                insertLoan.Parameters.AddWithValue("@mid", l.Item2);
-                insertLoan.Parameters.AddWithValue("@bdate", l.Item3.ToString("yyyy-MM-dd"));
-                insertLoan.Parameters.AddWithValue("@ddate", l.Item4.ToString("yyyy-MM-dd"));
-                insertLoan.Parameters.AddWithValue("@rdate", l.Item5.HasValue ? l.Item5.Value.ToString("yyyy-MM-dd") : (object)DBNull.Value);
-                insertLoan.Parameters.AddWithValue("@fine", (double)l.Item6);
-                insertLoan.Parameters.AddWithValue("@paid", l.Item7 ? 1 : 0);
-                insertLoan.Parameters.AddWithValue("@ret", l.Item8 ? 1 : 0);
-                insertLoan.Parameters.AddWithValue("@notes", l.Item9);
-                insertLoan.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                insertLoan.Parameters.Add("@bid", System.Data.SqlDbType.Int).Value = l.Item1;
+                insertLoan.Parameters.Add("@mid", System.Data.SqlDbType.Int).Value = l.Item2;
+                insertLoan.Parameters.Add("@bdate", System.Data.SqlDbType.Date).Value = l.Item3;
+                insertLoan.Parameters.Add("@ddate", System.Data.SqlDbType.Date).Value = l.Item4;
+                insertLoan.Parameters.Add("@rdate", System.Data.SqlDbType.Date).Value = l.Item5.HasValue ? (object)l.Item5.Value : (object)DBNull.Value;
+                insertLoan.Parameters.Add("@fine", System.Data.SqlDbType.Decimal).Value = l.Item6;
+                insertLoan.Parameters.Add("@paid", System.Data.SqlDbType.Int).Value = l.Item7 ? 1 : 0;
+                insertLoan.Parameters.Add("@ret", System.Data.SqlDbType.Int).Value = l.Item8 ? 1 : 0;
+                insertLoan.Parameters.Add("@notes", System.Data.SqlDbType.NVarChar, -1).Value = l.Item9;
+                insertLoan.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
                 await insertLoan.ExecuteNonQueryAsync();
             }
 
@@ -316,12 +226,18 @@ public class DatabaseInitializer
             {
                 using var insertSetting = connection.CreateCommand();
                 insertSetting.Transaction = transaction;
-                insertSetting.CommandText = "INSERT OR REPLACE INTO Settings (Key, Value) VALUES (@k, @v);";
-                insertSetting.Parameters.AddWithValue("@k", s.Item1);
-                insertSetting.Parameters.AddWithValue("@v", s.Item2);
+                insertSetting.CommandText = "INSERT INTO Settings ([Key], [Value]) VALUES (@k, @v);";
+                insertSetting.Parameters.Add("@k", System.Data.SqlDbType.NVarChar, 100).Value = s.Item1;
+                insertSetting.Parameters.Add("@v", System.Data.SqlDbType.NVarChar, 500).Value = s.Item2;
                 await insertSetting.ExecuteNonQueryAsync();
             }
 
+            using (var marker = connection.CreateCommand())
+            {
+                marker.Transaction = transaction;
+                marker.CommandText = "INSERT INTO Settings ([Key], [Value]) VALUES ('InitialSeedComplete', '1');";
+                await marker.ExecuteNonQueryAsync();
+            }
             transaction.Commit();
         }
         catch
@@ -331,15 +247,8 @@ public class DatabaseInitializer
         }
     }
 
-    private static async Task SeedUsersAsync(SqliteConnection connection)
+    private static async Task SeedUsersAsync(SqlConnection connection)
     {
-        // Remove legacy accounts if present
-        using (var cleanCmd = connection.CreateCommand())
-        {
-            cleanCmd.CommandText = "DELETE FROM Users WHERE LOWER(Username) IN ('omar', 'librarian');";
-            await cleanCmd.ExecuteNonQueryAsync();
-        }
-
         static string Hash(string plain)
         {
             using var sha = System.Security.Cryptography.SHA256.Create();
@@ -357,8 +266,8 @@ public class DatabaseInitializer
                 insertAdmin.CommandText = @"
                 INSERT INTO Users (Username, PasswordHash, FullName, Role, IsActive, CreatedAt)
                 VALUES ('admin', @p, 'System Administrator', 'Admin', 1, @created);";
-                insertAdmin.Parameters.AddWithValue("@p", Hash("admin123"));
-                insertAdmin.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                insertAdmin.Parameters.Add("@p", System.Data.SqlDbType.NVarChar, 128).Value = Hash("admin123");
+                insertAdmin.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
                 await insertAdmin.ExecuteNonQueryAsync();
             }
         }
@@ -373,16 +282,9 @@ public class DatabaseInitializer
                 insertUser.CommandText = @"
                 INSERT INTO Users (Username, PasswordHash, FullName, Role, IsActive, CreatedAt)
                 VALUES ('user', @p, 'Library User', 'User', 1, @created);";
-                insertUser.Parameters.AddWithValue("@p", Hash("123456"));
-                insertUser.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+                insertUser.Parameters.Add("@p", System.Data.SqlDbType.NVarChar, 128).Value = Hash("123456");
+                insertUser.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
                 await insertUser.ExecuteNonQueryAsync();
-            }
-            else
-            {
-                using var updatePass = connection.CreateCommand();
-                updatePass.CommandText = "UPDATE Users SET PasswordHash = @p WHERE LOWER(Username) = 'user';";
-                updatePass.Parameters.AddWithValue("@p", Hash("123456"));
-                await updatePass.ExecuteNonQueryAsync();
             }
         }
     }

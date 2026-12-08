@@ -1,6 +1,6 @@
 using LibraryManagementSystem.Data;
 using LibraryManagementSystem.Models;
-using Microsoft.Data.Sqlite;
+using Microsoft.Data.SqlClient;
 
 namespace LibraryManagementSystem.Repositories;
 
@@ -18,7 +18,7 @@ public class BookRepository : IBookRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT * FROM Books WHERE Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         using var reader = await cmd.ExecuteReaderAsync();
         if (await reader.ReadAsync())
@@ -34,7 +34,7 @@ public class BookRepository : IBookRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT * FROM Books WHERE ISBN = @isbn;";
-        cmd.Parameters.AddWithValue("@isbn", isbn.Trim());
+        cmd.Parameters.Add("@isbn", System.Data.SqlDbType.NVarChar, 50).Value = isbn.Trim();
 
         using var reader = await cmd.ExecuteReaderAsync();
         if (await reader.ReadAsync())
@@ -70,13 +70,13 @@ public class BookRepository : IBookRepository
         if (!string.IsNullOrWhiteSpace(query))
         {
             sql += " AND (Title LIKE @q OR Author LIKE @q OR ISBN LIKE @q OR Description LIKE @q)";
-            cmd.Parameters.AddWithValue("@q", $"%{query.Trim()}%");
+            cmd.Parameters.Add("@q", System.Data.SqlDbType.NVarChar, -1).Value = $"%{query.Trim()}%";
         }
 
         if (!string.IsNullOrWhiteSpace(category) && category != "All Categories")
         {
             sql += " AND Category = @c";
-            cmd.Parameters.AddWithValue("@c", category);
+            cmd.Parameters.Add("@c", System.Data.SqlDbType.NVarChar, 150).Value = category;
         }
 
         if (availableOnly)
@@ -117,18 +117,18 @@ public class BookRepository : IBookRepository
         cmd.CommandText = @"
         INSERT INTO Books (Title, Author, ISBN, Category, PublicationYear, TotalCopies, CopiesAvailable, LocationRack, Description, CreatedAt)
         VALUES (@t, @a, @i, @c, @y, @tot, @avail, @loc, @d, @created);
-        SELECT last_insert_rowid();";
+        SELECT CAST(SCOPE_IDENTITY() AS int);";
 
-        cmd.Parameters.AddWithValue("@t", book.Title);
-        cmd.Parameters.AddWithValue("@a", book.Author);
-        cmd.Parameters.AddWithValue("@i", string.IsNullOrWhiteSpace(book.ISBN) ? DBNull.Value : book.ISBN.Trim());
-        cmd.Parameters.AddWithValue("@c", book.Category);
-        cmd.Parameters.AddWithValue("@y", book.PublicationYear);
-        cmd.Parameters.AddWithValue("@tot", book.TotalCopies);
-        cmd.Parameters.AddWithValue("@avail", book.CopiesAvailable);
-        cmd.Parameters.AddWithValue("@loc", book.LocationRack ?? string.Empty);
-        cmd.Parameters.AddWithValue("@d", book.Description ?? string.Empty);
-        cmd.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@t", System.Data.SqlDbType.NVarChar, 300).Value = book.Title;
+        cmd.Parameters.Add("@a", System.Data.SqlDbType.NVarChar, 200).Value = book.Author;
+        cmd.Parameters.Add("@i", System.Data.SqlDbType.NVarChar, 50).Value = string.IsNullOrWhiteSpace(book.ISBN) ? DBNull.Value : book.ISBN.Trim();
+        cmd.Parameters.Add("@c", System.Data.SqlDbType.NVarChar, 150).Value = book.Category;
+        cmd.Parameters.Add("@y", System.Data.SqlDbType.Int).Value = book.PublicationYear;
+        cmd.Parameters.Add("@tot", System.Data.SqlDbType.Int).Value = book.TotalCopies;
+        cmd.Parameters.Add("@avail", System.Data.SqlDbType.Int).Value = book.CopiesAvailable;
+        cmd.Parameters.Add("@loc", System.Data.SqlDbType.NVarChar, 100).Value = book.LocationRack ?? string.Empty;
+        cmd.Parameters.Add("@d", System.Data.SqlDbType.NVarChar, -1).Value = book.Description ?? string.Empty;
+        cmd.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var result = await cmd.ExecuteScalarAsync();
         var id = Convert.ToInt32(result);
@@ -147,17 +147,17 @@ public class BookRepository : IBookRepository
             Description = @d, UpdatedAt = @updated
         WHERE Id = @id;";
 
-        cmd.Parameters.AddWithValue("@id", book.Id);
-        cmd.Parameters.AddWithValue("@t", book.Title);
-        cmd.Parameters.AddWithValue("@a", book.Author);
-        cmd.Parameters.AddWithValue("@i", string.IsNullOrWhiteSpace(book.ISBN) ? DBNull.Value : book.ISBN.Trim());
-        cmd.Parameters.AddWithValue("@c", book.Category);
-        cmd.Parameters.AddWithValue("@y", book.PublicationYear);
-        cmd.Parameters.AddWithValue("@tot", book.TotalCopies);
-        cmd.Parameters.AddWithValue("@avail", book.CopiesAvailable);
-        cmd.Parameters.AddWithValue("@loc", book.LocationRack ?? string.Empty);
-        cmd.Parameters.AddWithValue("@d", book.Description ?? string.Empty);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = book.Id;
+        cmd.Parameters.Add("@t", System.Data.SqlDbType.NVarChar, 300).Value = book.Title;
+        cmd.Parameters.Add("@a", System.Data.SqlDbType.NVarChar, 200).Value = book.Author;
+        cmd.Parameters.Add("@i", System.Data.SqlDbType.NVarChar, 50).Value = string.IsNullOrWhiteSpace(book.ISBN) ? DBNull.Value : book.ISBN.Trim();
+        cmd.Parameters.Add("@c", System.Data.SqlDbType.NVarChar, 150).Value = book.Category;
+        cmd.Parameters.Add("@y", System.Data.SqlDbType.Int).Value = book.PublicationYear;
+        cmd.Parameters.Add("@tot", System.Data.SqlDbType.Int).Value = book.TotalCopies;
+        cmd.Parameters.Add("@avail", System.Data.SqlDbType.Int).Value = book.CopiesAvailable;
+        cmd.Parameters.Add("@loc", System.Data.SqlDbType.NVarChar, 100).Value = book.LocationRack ?? string.Empty;
+        cmd.Parameters.Add("@d", System.Data.SqlDbType.NVarChar, -1).Value = book.Description ?? string.Empty;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -168,7 +168,7 @@ public class BookRepository : IBookRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "DELETE FROM Books WHERE Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -183,15 +183,15 @@ public class BookRepository : IBookRepository
         SET CopiesAvailable = CopiesAvailable + @delta, UpdatedAt = @updated
         WHERE Id = @id AND CopiesAvailable + @delta >= 0 AND CopiesAvailable + @delta <= TotalCopies;";
 
-        cmd.Parameters.AddWithValue("@id", bookId);
-        cmd.Parameters.AddWithValue("@delta", delta);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = bookId;
+        cmd.Parameters.Add("@delta", System.Data.SqlDbType.Int).Value = delta;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
     }
 
-    private static Book MapBook(SqliteDataReader reader)
+    private static Book MapBook(SqlDataReader reader)
     {
         return new Book
         {
@@ -205,8 +205,8 @@ public class BookRepository : IBookRepository
             CopiesAvailable = reader.GetInt32(reader.GetOrdinal("CopiesAvailable")),
             LocationRack = reader.IsDBNull(reader.GetOrdinal("LocationRack")) ? "" : reader.GetString(reader.GetOrdinal("LocationRack")),
             Description = reader.IsDBNull(reader.GetOrdinal("Description")) ? "" : reader.GetString(reader.GetOrdinal("Description")),
-            CreatedAt = DateTime.TryParse(reader.GetString(reader.GetOrdinal("CreatedAt")), out var c) ? c : DateTime.UtcNow,
-            UpdatedAt = reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) ? null : (DateTime.TryParse(reader.GetString(reader.GetOrdinal("UpdatedAt")), out var u) ? u : null)
+            CreatedAt = reader.GetDateTime(reader.GetOrdinal("CreatedAt")),
+            UpdatedAt = reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) ? null : (reader.GetDateTime(reader.GetOrdinal("UpdatedAt")))
         };
     }
 }

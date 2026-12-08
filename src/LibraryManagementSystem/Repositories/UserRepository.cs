@@ -1,6 +1,6 @@
 using LibraryManagementSystem.Data;
 using LibraryManagementSystem.Models;
-using Microsoft.Data.Sqlite;
+using Microsoft.Data.SqlClient;
 
 namespace LibraryManagementSystem.Repositories;
 
@@ -18,7 +18,7 @@ public class UserRepository : IUserRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT * FROM Users WHERE Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         using var reader = await cmd.ExecuteReaderAsync();
         if (await reader.ReadAsync())
@@ -33,7 +33,7 @@ public class UserRepository : IUserRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT * FROM Users WHERE LOWER(Username) = LOWER(@u);";
-        cmd.Parameters.AddWithValue("@u", username.Trim());
+        cmd.Parameters.Add("@u", System.Data.SqlDbType.NVarChar, 100).Value = username.Trim();
 
         using var reader = await cmd.ExecuteReaderAsync();
         if (await reader.ReadAsync())
@@ -48,7 +48,7 @@ public class UserRepository : IUserRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT COUNT(1) FROM Users WHERE LOWER(Username) = LOWER(@u);";
-        cmd.Parameters.AddWithValue("@u", username.Trim());
+        cmd.Parameters.Add("@u", System.Data.SqlDbType.NVarChar, 100).Value = username.Trim();
 
         var result = await cmd.ExecuteScalarAsync();
         return Convert.ToInt32(result) > 0;
@@ -76,15 +76,15 @@ public class UserRepository : IUserRepository
         cmd.CommandText = @"
             INSERT INTO Users (Username, PasswordHash, FullName, Role, IsActive, CreatedAt, UpdatedAt)
             VALUES (@u, @p, @name, @role, @active, @created, @updated);
-            SELECT last_insert_rowid();";
+            SELECT CAST(SCOPE_IDENTITY() AS int);";
 
-        cmd.Parameters.AddWithValue("@u", user.Username.Trim());
-        cmd.Parameters.AddWithValue("@p", user.PasswordHash);
-        cmd.Parameters.AddWithValue("@name", user.FullName.Trim());
-        cmd.Parameters.AddWithValue("@role", user.Role);
-        cmd.Parameters.AddWithValue("@active", user.IsActive ? 1 : 0);
-        cmd.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
-        cmd.Parameters.AddWithValue("@updated", DBNull.Value);
+        cmd.Parameters.Add("@u", System.Data.SqlDbType.NVarChar, 100).Value = user.Username.Trim();
+        cmd.Parameters.Add("@p", System.Data.SqlDbType.NVarChar, 128).Value = user.PasswordHash;
+        cmd.Parameters.Add("@name", System.Data.SqlDbType.NVarChar, 200).Value = user.FullName.Trim();
+        cmd.Parameters.Add("@role", System.Data.SqlDbType.NVarChar, 50).Value = user.Role;
+        cmd.Parameters.Add("@active", System.Data.SqlDbType.Int).Value = user.IsActive ? 1 : 0;
+        cmd.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DBNull.Value;
 
         var id = await cmd.ExecuteScalarAsync();
         user.Id = Convert.ToInt32(id);
@@ -105,13 +105,13 @@ public class UserRepository : IUserRepository
                 UpdatedAt = @updated
             WHERE Id = @id;";
 
-        cmd.Parameters.AddWithValue("@id", user.Id);
-        cmd.Parameters.AddWithValue("@u", user.Username.Trim());
-        cmd.Parameters.AddWithValue("@p", user.PasswordHash);
-        cmd.Parameters.AddWithValue("@name", user.FullName.Trim());
-        cmd.Parameters.AddWithValue("@role", user.Role);
-        cmd.Parameters.AddWithValue("@active", user.IsActive ? 1 : 0);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = user.Id;
+        cmd.Parameters.Add("@u", System.Data.SqlDbType.NVarChar, 100).Value = user.Username.Trim();
+        cmd.Parameters.Add("@p", System.Data.SqlDbType.NVarChar, 128).Value = user.PasswordHash;
+        cmd.Parameters.Add("@name", System.Data.SqlDbType.NVarChar, 200).Value = user.FullName.Trim();
+        cmd.Parameters.Add("@role", System.Data.SqlDbType.NVarChar, 50).Value = user.Role;
+        cmd.Parameters.Add("@active", System.Data.SqlDbType.Int).Value = user.IsActive ? 1 : 0;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -122,13 +122,13 @@ public class UserRepository : IUserRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "DELETE FROM Users WHERE Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
     }
 
-    private static User MapUser(SqliteDataReader reader)
+    private static User MapUser(SqlDataReader reader)
     {
         return new User
         {
@@ -138,8 +138,8 @@ public class UserRepository : IUserRepository
             FullName = reader.GetString(reader.GetOrdinal("FullName")),
             Role = reader.GetString(reader.GetOrdinal("Role")),
             IsActive = reader.GetInt32(reader.GetOrdinal("IsActive")) == 1,
-            CreatedAt = DateTime.TryParse(reader.GetString(reader.GetOrdinal("CreatedAt")), out var ca) ? ca : DateTime.UtcNow,
-            UpdatedAt = !reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) && DateTime.TryParse(reader.GetString(reader.GetOrdinal("UpdatedAt")), out var ua) ? ua : null
+            CreatedAt = reader.GetDateTime(reader.GetOrdinal("CreatedAt")),
+            UpdatedAt = reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) ? null : reader.GetDateTime(reader.GetOrdinal("UpdatedAt"))
         };
     }
 }

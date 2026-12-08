@@ -35,11 +35,7 @@ public class BookCrudTests
     [TestCleanup]
     public void Cleanup()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        if (File.Exists(_dbFile))
-        {
-            try { File.Delete(_dbFile); } catch { }
-        }
+        _context.DropTestDatabase();
     }
 
     [TestMethod]

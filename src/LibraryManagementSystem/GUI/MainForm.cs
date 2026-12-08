@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using LibraryManagementSystem.Data;
 using LibraryManagementSystem.Models;
 using LibraryManagementSystem.Repositories;
@@ -70,21 +70,8 @@ public partial class MainForm : Form
             ApplyModernGridTheme(dgvLoans);
             ApplyModernGridTheme(dgvTopBooks);
         }
-        // Remove the networking tab from the running application.
-        // The tab and its controls may still exist in MainForm.Designer.cs.
-        foreach (TabPage page in tabMain.TabPages.Cast<TabPage>().ToArray())
-        {
-            if (page.Name.Contains("Network", StringComparison.OrdinalIgnoreCase) ||
-                page.Text.Contains("Network", StringComparison.OrdinalIgnoreCase) ||
-                page.Text.Contains("TCP", StringComparison.OrdinalIgnoreCase))
-            {
-                tabMain.TabPages.Remove(page);
-                page.Dispose();
-            }
-        }
-
-        foreach (Control control in Controls.Find("lblServerIndicator", true))
-            control.Visible = false;
+        if (System.ComponentModel.LicenseManager.UsageMode != System.ComponentModel.LicenseUsageMode.Designtime)
+            InitializePhase3();
 
         tabMain.SelectedTab = pageDashboard;
         lblUserInfo.Text = $"👤 {(CurrentUser?.FullName ?? "Admin")} ({(CurrentUser?.Role ?? "Admin")})";
@@ -109,6 +96,7 @@ public partial class MainForm : Form
 
         FormClosing += (s, e) =>
         {
+            ClosePhase3();
             tmrBackgroundScan.Stop();
             tmrBackgroundScan.Dispose();
             _actionButtonFont.Dispose();
@@ -665,27 +653,34 @@ public partial class MainForm : Form
             var category = cmbBookCategoryFilter.SelectedItem?.ToString();
             var availOnly = chkBookAvailableOnly.Checked;
 
-            var books = await _bookService.SearchBooksAsync(query, category, availOnly);
-            dgvBooks.DataSource = books.Select(b => new
+            using var connection = await _dbContext.OpenConnectionAsync();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT Id, Title, Author, ISBN, Category, PublicationYear AS Year, CopiesAvailable AS Available, TotalCopies AS Total, LocationRack AS Rack FROM Books WHERE 1=1";
+            if (!string.IsNullOrWhiteSpace(query))
             {
-                b.Id,
-                b.Title,
-                b.Author,
-                b.ISBN,
-                b.Category,
-                Year = b.PublicationYear,
-                Available = b.CopiesAvailable,
-                Total = b.TotalCopies,
-                Rack = b.LocationRack
-            }).ToList();
+                cmd.CommandText += " AND (Title LIKE @q OR Author LIKE @q OR ISBN LIKE @q OR Description LIKE @q)";
+                cmd.Parameters.Add("@q", System.Data.SqlDbType.NVarChar, -1).Value = "%" + query.Trim() + "%";
+            }
+            if (!string.IsNullOrWhiteSpace(category) && category != "All Categories")
+            {
+                cmd.CommandText += " AND Category = @category";
+                cmd.Parameters.Add("@category", System.Data.SqlDbType.NVarChar, 150).Value = category;
+            }
+            if (availOnly) cmd.CommandText += " AND CopiesAvailable > 0";
+            cmd.CommandText += " ORDER BY Title";
+            using var adapter = new Microsoft.Data.SqlClient.SqlDataAdapter(cmd);
+            var table = new System.Data.DataTable("Books");
+            adapter.Fill(table);
+            dgvBooks.DataSource = table;
+            int bookCount = table.Rows.Count;
 
             EnsureBookActionsColumn();
             FitGridToViewport(dgvBooks);
 
             if (lblBookCountBadge != null)
-                lblBookCountBadge.Text = $"({books.Count} book{(books.Count == 1 ? "" : "s")} found)";
+                lblBookCountBadge.Text = $"({bookCount} book{(bookCount == 1 ? "" : "s")} found)";
 
-            lblStatusText.Text = $"Showing {books.Count} book title(s).";
+            lblStatusText.Text = $"Showing {bookCount} book title(s).";
         }
         catch (Exception ex)
         {
@@ -991,8 +986,11 @@ public partial class MainForm : Form
         }
     }
 
+    private bool _scanRunning;
     private async Task RunBackgroundScanAsync()
     {
+        if (_scanRunning) return;
+        _scanRunning = true;
         try
         {
             int updated = await _circulationService.RecalculateOverdueFinesAsync();
@@ -1006,6 +1004,7 @@ public partial class MainForm : Form
         {
             // Background scan failure should not disrupt user experience
         }
+        finally { _scanRunning = false; }
     }
     #endregion
 

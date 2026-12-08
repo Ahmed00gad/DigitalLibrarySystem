@@ -152,8 +152,7 @@ public class VisualLayoutTests
             }
             finally
             {
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-                try { if (File.Exists(testDb)) File.Delete(testDb); } catch { }
+                new DatabaseContext(testDb).DropTestDatabase();
             }
         });
     }
@@ -191,8 +190,7 @@ public class VisualLayoutTests
             }
             finally
             {
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-                try { if (File.Exists(testDb)) File.Delete(testDb); } catch { }
+                new DatabaseContext(testDb).DropTestDatabase();
             }
         });
     }

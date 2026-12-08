@@ -1,6 +1,6 @@
 using LibraryManagementSystem.Data;
 using LibraryManagementSystem.Models;
-using Microsoft.Data.Sqlite;
+using Microsoft.Data.SqlClient;
 
 namespace LibraryManagementSystem.Repositories;
 
@@ -13,6 +13,62 @@ public class LoanRepository : ILoanRepository
         _context = context;
     }
 
+    public async Task<int> BorrowAtomicallyAsync(Loan loan)
+    {
+        using var connection = await _context.OpenConnectionAsync();
+        using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        try
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = "UPDATE Books SET CopiesAvailable=CopiesAvailable-1, UpdatedAt=SYSUTCDATETIME() WHERE Id=@id AND CopiesAvailable>0";
+            update.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = loan.BookId;
+            if (await update.ExecuteNonQueryAsync() != 1)
+                throw new LibraryManagementSystem.Exceptions.BookNotAvailableException(loan.BookId, "Selected book");
+            using var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = @"INSERT INTO Loans (BookId, MemberId, BorrowDate, DueDate, Notes, CreatedAt)
+                SELECT @bid, m.Id, @borrow, @due, @notes, SYSUTCDATETIME() FROM Members m
+                WHERE m.Id=@mid AND m.IsActive=1 AND (SELECT COUNT(*) FROM Loans WHERE MemberId=m.Id AND IsReturned=0)<m.MaxBorrowLimit;
+                SELECT CAST(SCOPE_IDENTITY() AS int);";
+            insert.Parameters.Add("@bid", System.Data.SqlDbType.Int).Value = loan.BookId;
+            insert.Parameters.Add("@mid", System.Data.SqlDbType.Int).Value = loan.MemberId;
+            insert.Parameters.Add("@borrow", System.Data.SqlDbType.Date).Value = loan.BorrowDate;
+            insert.Parameters.Add("@due", System.Data.SqlDbType.Date).Value = loan.DueDate;
+            insert.Parameters.Add("@notes", System.Data.SqlDbType.NVarChar, -1).Value = loan.Notes ?? "";
+            var result = await insert.ExecuteScalarAsync();
+            if (result is null || result == DBNull.Value) throw new LibraryManagementSystem.Exceptions.ValidationException("Member is invalid, inactive, or at borrowing limit.");
+            transaction.Commit();
+            return Convert.ToInt32(result);
+        }
+        catch { transaction.Rollback(); throw; }
+    }
+
+    public async Task ReturnAtomicallyAsync(int loanId, int bookId, DateTime date, decimal fine, bool paid, string? notes)
+    {
+        using var connection = await _context.OpenConnectionAsync();
+        using var transaction = connection.BeginTransaction();
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = "UPDATE Loans SET ReturnDate=@date, FineAmount=@fine, FinePaid=@paid, IsReturned=1, Notes=COALESCE(@notes,Notes), UpdatedAt=SYSUTCDATETIME() WHERE Id=@id AND BookId=@bid AND IsReturned=0";
+            cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = loanId;
+            cmd.Parameters.Add("@bid", System.Data.SqlDbType.Int).Value = bookId;
+            cmd.Parameters.Add("@date", System.Data.SqlDbType.Date).Value = date;
+            var amount = cmd.Parameters.Add("@fine", System.Data.SqlDbType.Decimal); amount.Precision=18; amount.Scale=2; amount.Value=fine;
+            cmd.Parameters.Add("@paid", System.Data.SqlDbType.Int).Value = paid ? 1 : 0;
+            cmd.Parameters.Add("@notes", System.Data.SqlDbType.NVarChar,-1).Value = string.IsNullOrEmpty(notes) ? DBNull.Value : notes;
+            if (await cmd.ExecuteNonQueryAsync()!=1) throw new LibraryManagementSystem.Exceptions.ValidationException("Loan already returned or not found.");
+            using var update = connection.CreateCommand(); update.Transaction=transaction;
+            update.CommandText="UPDATE Books SET CopiesAvailable=CopiesAvailable+1, UpdatedAt=SYSUTCDATETIME() WHERE Id=@id AND CopiesAvailable<TotalCopies";
+            update.Parameters.Add("@id", System.Data.SqlDbType.Int).Value=bookId;
+            if (await update.ExecuteNonQueryAsync()!=1) throw new LibraryManagementSystem.Exceptions.ValidationException("Cannot update available copies.");
+            transaction.Commit();
+        }
+        catch { transaction.Rollback(); throw; }
+    }
+
     public async Task<Loan?> GetByIdAsync(int id)
     {
         using var connection = await _context.OpenConnectionAsync();
@@ -23,7 +79,7 @@ public class LoanRepository : ILoanRepository
         JOIN Books b ON l.BookId = b.Id
         JOIN Members m ON l.MemberId = m.Id
         WHERE l.Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         using var reader = await cmd.ExecuteReaderAsync();
         if (await reader.ReadAsync())
@@ -84,7 +140,7 @@ public class LoanRepository : ILoanRepository
         FROM Loans l
         JOIN Books b ON l.BookId = b.Id
         JOIN Members m ON l.MemberId = m.Id
-        WHERE l.IsReturned = 0 AND date(l.DueDate) < date('now')
+        WHERE l.IsReturned = 0 AND CAST(l.DueDate AS date) < CAST(GETDATE() AS date)
         ORDER BY l.DueDate ASC;";
 
         using var reader = await cmd.ExecuteReaderAsync();
@@ -107,7 +163,7 @@ public class LoanRepository : ILoanRepository
         JOIN Members m ON l.MemberId = m.Id
         WHERE l.MemberId = @mid
         ORDER BY l.BorrowDate DESC;";
-        cmd.Parameters.AddWithValue("@mid", memberId);
+        cmd.Parameters.Add("@mid", System.Data.SqlDbType.Int).Value = memberId;
 
         using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -133,15 +189,15 @@ public class LoanRepository : ILoanRepository
         if (!string.IsNullOrWhiteSpace(query))
         {
             sql += " AND (b.Title LIKE @q OR b.ISBN LIKE @q OR m.FullName LIKE @q OR m.Email LIKE @q)";
-            cmd.Parameters.AddWithValue("@q", $"%{query.Trim()}%");
+            cmd.Parameters.Add("@q", System.Data.SqlDbType.NVarChar, -1).Value = $"%{query.Trim()}%";
         }
 
         if (status.HasValue)
         {
             if (status.Value == LoanStatus.Active)
-                sql += " AND l.IsReturned = 0 AND date(l.DueDate) >= date('now')";
+                sql += " AND l.IsReturned = 0 AND CAST(l.DueDate AS date) >= CAST(GETDATE() AS date)";
             else if (status.Value == LoanStatus.Overdue)
-                sql += " AND l.IsReturned = 0 AND date(l.DueDate) < date('now')";
+                sql += " AND l.IsReturned = 0 AND CAST(l.DueDate AS date) < CAST(GETDATE() AS date)";
             else if (status.Value == LoanStatus.Returned)
                 sql += " AND l.IsReturned = 1";
         }
@@ -164,18 +220,18 @@ public class LoanRepository : ILoanRepository
         cmd.CommandText = @"
         INSERT INTO Loans (BookId, MemberId, BorrowDate, DueDate, ReturnDate, FineAmount, FinePaid, IsReturned, Notes, CreatedAt)
         VALUES (@bid, @mid, @bdate, @ddate, @rdate, @fine, @paid, @ret, @notes, @created);
-        SELECT last_insert_rowid();";
+        SELECT CAST(SCOPE_IDENTITY() AS int);";
 
-        cmd.Parameters.AddWithValue("@bid", loan.BookId);
-        cmd.Parameters.AddWithValue("@mid", loan.MemberId);
-        cmd.Parameters.AddWithValue("@bdate", loan.BorrowDate.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@ddate", loan.DueDate.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@rdate", loan.ReturnDate.HasValue ? loan.ReturnDate.Value.ToString("yyyy-MM-dd") : (object)DBNull.Value);
-        cmd.Parameters.AddWithValue("@fine", (double)loan.FineAmount);
-        cmd.Parameters.AddWithValue("@paid", loan.FinePaid ? 1 : 0);
-        cmd.Parameters.AddWithValue("@ret", loan.IsReturned ? 1 : 0);
-        cmd.Parameters.AddWithValue("@notes", loan.Notes ?? string.Empty);
-        cmd.Parameters.AddWithValue("@created", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@bid", System.Data.SqlDbType.Int).Value = loan.BookId;
+        cmd.Parameters.Add("@mid", System.Data.SqlDbType.Int).Value = loan.MemberId;
+        cmd.Parameters.Add("@bdate", System.Data.SqlDbType.Date).Value = loan.BorrowDate;
+        cmd.Parameters.Add("@ddate", System.Data.SqlDbType.Date).Value = loan.DueDate;
+        cmd.Parameters.Add("@rdate", System.Data.SqlDbType.Date).Value = loan.ReturnDate.HasValue ? (object)loan.ReturnDate.Value : (object)DBNull.Value;
+        cmd.Parameters.Add("@fine", System.Data.SqlDbType.Decimal).Value = loan.FineAmount;
+        cmd.Parameters.Add("@paid", System.Data.SqlDbType.Int).Value = loan.FinePaid ? 1 : 0;
+        cmd.Parameters.Add("@ret", System.Data.SqlDbType.Int).Value = loan.IsReturned ? 1 : 0;
+        cmd.Parameters.Add("@notes", System.Data.SqlDbType.NVarChar, -1).Value = loan.Notes ?? string.Empty;
+        cmd.Parameters.Add("@created", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var result = await cmd.ExecuteScalarAsync();
         var id = Convert.ToInt32(result);
@@ -194,17 +250,17 @@ public class LoanRepository : ILoanRepository
             IsReturned = @ret, Notes = @notes, UpdatedAt = @updated
         WHERE Id = @id;";
 
-        cmd.Parameters.AddWithValue("@id", loan.Id);
-        cmd.Parameters.AddWithValue("@bid", loan.BookId);
-        cmd.Parameters.AddWithValue("@mid", loan.MemberId);
-        cmd.Parameters.AddWithValue("@bdate", loan.BorrowDate.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@ddate", loan.DueDate.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@rdate", loan.ReturnDate.HasValue ? loan.ReturnDate.Value.ToString("yyyy-MM-dd") : (object)DBNull.Value);
-        cmd.Parameters.AddWithValue("@fine", (double)loan.FineAmount);
-        cmd.Parameters.AddWithValue("@paid", loan.FinePaid ? 1 : 0);
-        cmd.Parameters.AddWithValue("@ret", loan.IsReturned ? 1 : 0);
-        cmd.Parameters.AddWithValue("@notes", loan.Notes ?? string.Empty);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = loan.Id;
+        cmd.Parameters.Add("@bid", System.Data.SqlDbType.Int).Value = loan.BookId;
+        cmd.Parameters.Add("@mid", System.Data.SqlDbType.Int).Value = loan.MemberId;
+        cmd.Parameters.Add("@bdate", System.Data.SqlDbType.Date).Value = loan.BorrowDate;
+        cmd.Parameters.Add("@ddate", System.Data.SqlDbType.Date).Value = loan.DueDate;
+        cmd.Parameters.Add("@rdate", System.Data.SqlDbType.Date).Value = loan.ReturnDate.HasValue ? (object)loan.ReturnDate.Value : (object)DBNull.Value;
+        cmd.Parameters.Add("@fine", System.Data.SqlDbType.Decimal).Value = loan.FineAmount;
+        cmd.Parameters.Add("@paid", System.Data.SqlDbType.Int).Value = loan.FinePaid ? 1 : 0;
+        cmd.Parameters.Add("@ret", System.Data.SqlDbType.Int).Value = loan.IsReturned ? 1 : 0;
+        cmd.Parameters.Add("@notes", System.Data.SqlDbType.NVarChar, -1).Value = loan.Notes ?? string.Empty;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -215,7 +271,7 @@ public class LoanRepository : ILoanRepository
         using var connection = await _context.OpenConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "DELETE FROM Loans WHERE Id = @id;";
-        cmd.Parameters.AddWithValue("@id", id);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = id;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -230,11 +286,11 @@ public class LoanRepository : ILoanRepository
         SET ReturnDate = @rdate, FineAmount = @fine, FinePaid = @paid, IsReturned = 1, UpdatedAt = @updated
         WHERE Id = @id;";
 
-        cmd.Parameters.AddWithValue("@id", loanId);
-        cmd.Parameters.AddWithValue("@rdate", returnDate.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@fine", (double)fineAmount);
-        cmd.Parameters.AddWithValue("@paid", finePaid ? 1 : 0);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = loanId;
+        cmd.Parameters.Add("@rdate", System.Data.SqlDbType.Date).Value = returnDate;
+        cmd.Parameters.Add("@fine", System.Data.SqlDbType.Decimal).Value = fineAmount;
+        cmd.Parameters.Add("@paid", System.Data.SqlDbType.Int).Value = finePaid ? 1 : 0;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -249,9 +305,9 @@ public class LoanRepository : ILoanRepository
         SET FineAmount = @fine, UpdatedAt = @updated
         WHERE Id = @id;";
 
-        cmd.Parameters.AddWithValue("@id", loanId);
-        cmd.Parameters.AddWithValue("@fine", (double)fineAmount);
-        cmd.Parameters.AddWithValue("@updated", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.Int).Value = loanId;
+        cmd.Parameters.Add("@fine", System.Data.SqlDbType.Decimal).Value = fineAmount;
+        cmd.Parameters.Add("@updated", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
 
         var rows = await cmd.ExecuteNonQueryAsync();
         return rows > 0;
@@ -294,7 +350,7 @@ public class LoanRepository : ILoanRepository
             cmd.CommandText = @"
             SELECT 
                 COALESCE(SUM(CASE WHEN IsReturned = 0 THEN 1 ELSE 0 END), 0) AS ActiveLoans,
-                COALESCE(SUM(CASE WHEN IsReturned = 0 AND date(DueDate) < date('now') THEN 1 ELSE 0 END), 0) AS OverdueLoans,
+                COALESCE(SUM(CASE WHEN IsReturned = 0 AND CAST(DueDate AS date) < CAST(GETDATE() AS date) THEN 1 ELSE 0 END), 0) AS OverdueLoans,
                 COALESCE(SUM(FineAmount), 0.0) AS TotalFinesAccrued,
                 COALESCE(SUM(CASE WHEN FinePaid = 1 THEN FineAmount ELSE 0.0 END), 0.0) AS TotalFinesCollected
             FROM Loans;";
@@ -304,8 +360,8 @@ public class LoanRepository : ILoanRepository
             {
                 stats.ActiveLoans = reader.GetInt32(0);
                 stats.OverdueLoans = reader.GetInt32(1);
-                stats.TotalFinesAccrued = (decimal)reader.GetDouble(2);
-                stats.TotalFinesCollected = (decimal)reader.GetDouble(3);
+                stats.TotalFinesAccrued = reader.GetDecimal(2);
+                stats.TotalFinesCollected = reader.GetDecimal(3);
             }
         }
 
@@ -324,12 +380,11 @@ public class LoanRepository : ILoanRepository
         using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = @"
-            SELECT b.Title, b.Author, b.Category, COUNT(l.Id) AS BorrowCount
+            SELECT TOP (5) b.Title, b.Author, b.Category, COUNT(l.Id) AS BorrowCount
             FROM Loans l
             JOIN Books b ON l.BookId = b.Id
-            GROUP BY l.BookId
-            ORDER BY BorrowCount DESC
-            LIMIT 5;";
+            GROUP BY b.Id, b.Title, b.Author, b.Category
+            ORDER BY BorrowCount DESC;";
 
             using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -348,11 +403,11 @@ public class LoanRepository : ILoanRepository
         using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = @"
-            SELECT strftime('%Y-%m', BorrowDate) AS MonthYear, COUNT(*) 
+            SELECT CONVERT(char(7), BorrowDate, 120) AS MonthYear, COUNT(*) 
             FROM Loans 
-            GROUP BY MonthYear 
-            ORDER BY MonthYear ASC 
-            LIMIT 6;";
+            WHERE BorrowDate >= DATEADD(month, -5, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))
+            GROUP BY CONVERT(char(7), BorrowDate, 120)
+            ORDER BY MonthYear ASC;";
 
             using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -365,17 +420,17 @@ public class LoanRepository : ILoanRepository
         return stats;
     }
 
-    private static Loan MapLoan(SqliteDataReader reader)
+    private static Loan MapLoan(SqlDataReader reader)
     {
         return new Loan
         {
             Id = reader.GetInt32(reader.GetOrdinal("Id")),
             BookId = reader.GetInt32(reader.GetOrdinal("BookId")),
             MemberId = reader.GetInt32(reader.GetOrdinal("MemberId")),
-            BorrowDate = DateTime.Parse(reader.GetString(reader.GetOrdinal("BorrowDate"))),
-            DueDate = DateTime.Parse(reader.GetString(reader.GetOrdinal("DueDate"))),
-            ReturnDate = reader.IsDBNull(reader.GetOrdinal("ReturnDate")) ? null : DateTime.Parse(reader.GetString(reader.GetOrdinal("ReturnDate"))),
-            FineAmount = (decimal)reader.GetDouble(reader.GetOrdinal("FineAmount")),
+            BorrowDate = reader.GetDateTime(reader.GetOrdinal("BorrowDate")),
+            DueDate = reader.GetDateTime(reader.GetOrdinal("DueDate")),
+            ReturnDate = reader.IsDBNull(reader.GetOrdinal("ReturnDate")) ? null : reader.GetDateTime(reader.GetOrdinal("ReturnDate")),
+            FineAmount = reader.GetDecimal(reader.GetOrdinal("FineAmount")),
             FinePaid = reader.GetInt32(reader.GetOrdinal("FinePaid")) == 1,
             IsReturned = reader.GetInt32(reader.GetOrdinal("IsReturned")) == 1,
             Notes = reader.IsDBNull(reader.GetOrdinal("Notes")) ? "" : reader.GetString(reader.GetOrdinal("Notes")),
@@ -383,8 +438,8 @@ public class LoanRepository : ILoanRepository
             BookISBN = reader.IsDBNull(reader.GetOrdinal("BookISBN")) ? "" : reader.GetString(reader.GetOrdinal("BookISBN")),
             MemberName = reader.IsDBNull(reader.GetOrdinal("MemberName")) ? "" : reader.GetString(reader.GetOrdinal("MemberName")),
             MemberEmail = reader.IsDBNull(reader.GetOrdinal("MemberEmail")) ? "" : reader.GetString(reader.GetOrdinal("MemberEmail")),
-            CreatedAt = DateTime.TryParse(reader.GetString(reader.GetOrdinal("CreatedAt")), out var c) ? c : DateTime.UtcNow,
-            UpdatedAt = reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) ? null : (DateTime.TryParse(reader.GetString(reader.GetOrdinal("UpdatedAt")), out var u) ? u : null)
+            CreatedAt = reader.GetDateTime(reader.GetOrdinal("CreatedAt")),
+            UpdatedAt = reader.IsDBNull(reader.GetOrdinal("UpdatedAt")) ? null : (reader.GetDateTime(reader.GetOrdinal("UpdatedAt")))
         };
     }
 }

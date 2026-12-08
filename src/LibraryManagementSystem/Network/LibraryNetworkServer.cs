@@ -11,114 +11,140 @@ public class LibraryNetworkServer
     private readonly ICirculationService _circulationService;
     private readonly IReportService _reportService;
 
-    private TcpListener? _listener;
-    private CancellationTokenSource? _cts;
-    private bool _isRunning;
-
-    public bool IsRunning => _isRunning;
+    private readonly object _gate = new();
+    private Session? _session;
+    private sealed class Session(TcpListener listener)
+    {
+        public TcpListener Listener = listener;
+        public CancellationTokenSource Cancellation = new();
+        public HashSet<Peer> Clients = new();
+    }
+    private sealed class Peer(TcpClient client)
+    {
+        public TcpClient Client = client;
+        public SemaphoreSlim WriteGate = new(1);
+        public StreamWriter? Writer;
+        public async Task SendAsync(string text, CancellationToken token)
+        {
+            await WriteGate.WaitAsync(token);
+            try { await Writer!.WriteLineAsync(text.Replace("\r", " ").Replace("\n", " ").AsMemory(), token); }
+            finally { WriteGate.Release(); }
+        }
+    }
+    public bool IsRunning { get { lock (_gate) return _session != null; } }
     public int Port { get; private set; }
-
+    public int ClientCount { get { lock (_gate) return _session?.Clients.Count ?? 0; } }
     public event Action<string>? LogMessage;
     public event Action<string>? ClientConnected;
+    public event Action? ClientsChanged;
 
-    public LibraryNetworkServer(
-        IBookService bookService,
-        ICirculationService circulationService,
-        IReportService reportService)
+    public LibraryNetworkServer(IBookService bookService, ICirculationService circulationService, IReportService reportService)
     {
-        _bookService = bookService;
-        _circulationService = circulationService;
-        _reportService = reportService;
+        _bookService = bookService; _circulationService = circulationService; _reportService = reportService;
     }
-
     public void Start(int port = 8888)
     {
-        if (_isRunning) return;
-
-        Port = port;
-        _cts = new CancellationTokenSource();
-        _listener = new TcpListener(IPAddress.Loopback, port);
-        _listener.Start();
-        _isRunning = true;
-
-        LogMessage?.Invoke($"[Server] TCP Server started on 127.0.0.1:{port}. Waiting for client connections...");
-
-        // Accept clients in background task
-        Task.Run(() => AcceptClientsAsync(_cts.Token));
+        lock (_gate)
+        {
+            if (_session != null) return;
+            var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var session = new Session(listener);
+            _session = session;
+            _ = Task.Run(() => AcceptClientsAsync(session));
+        }
+        LogMessage?.Invoke($"Listening on 127.0.0.1:{Port}");
     }
-
     public void Stop()
     {
-        if (!_isRunning) return;
-
-        _isRunning = false;
-        _cts?.Cancel();
-        _listener?.Stop();
-        LogMessage?.Invoke("[Server] TCP Server stopped.");
-    }
-
-    private async Task AcceptClientsAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested && _isRunning)
+        Session? session; Peer[] peers;
+        lock (_gate)
         {
-            try
+            session = _session;
+            if (session == null) return;
+            _session = null;
+            peers = session.Clients.ToArray();
+        }
+        session.Cancellation.Cancel();
+        session.Listener.Stop();
+        foreach (var peer in peers) peer.Client.Dispose();
+        ClientsChanged?.Invoke();
+        LogMessage?.Invoke("Server stopped.");
+    }
+    private async Task AcceptClientsAsync(Session session)
+    {
+        var token = session.Cancellation.Token;
+        var handlers = new List<Task>();
+        try
+        {
+            while (!token.IsCancellationRequested)
             {
-                if (_listener == null) break;
-                var client = await _listener.AcceptTcpClientAsync(cancellationToken);
-                var endpoint = client.Client.RemoteEndPoint?.ToString() ?? "Unknown";
-                ClientConnected?.Invoke(endpoint);
-                LogMessage?.Invoke($"[Server] Client connected from {endpoint}");
-
-                _ = Task.Run(() => HandleClientAsync(client, endpoint, cancellationToken), cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex) when (!_isRunning)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                LogMessage?.Invoke($"[Server Error] {ex.Message}");
+                var client = await session.Listener.AcceptTcpClientAsync(token);
+                var peer = new Peer(client);
+                handlers.RemoveAll(t => t.IsCompleted);
+                handlers.Add(Task.Run(() => HandleClientAsync(session, peer)));
             }
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { LogMessage?.Invoke($"Accept error: {ex.Message}"); }
+        finally { await Task.WhenAll(handlers); }
     }
-
-    private async Task HandleClientAsync(TcpClient client, string endpoint, CancellationToken cancellationToken)
+    private async Task HandleClientAsync(Session session, Peer peer)
     {
-        using (client)
-        using (var stream = client.GetStream())
-        using (var reader = new StreamReader(stream, Encoding.UTF8))
-        using (var writer = new StreamWriter(stream, Encoding.UTF8) { AutoFlush = true })
+        var token = session.Cancellation.Token;
+        string endpoint = "unknown";
+        try
         {
-            try
+            using var client = peer.Client;
+            endpoint = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
+            using var stream = client.GetStream();
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            peer.Writer = writer;
+            await peer.SendAsync("200 DIGITAL_LIBRARY_SERVER_READY (Type HELP for command list)", token);
+            lock (_gate)
             {
-                await writer.WriteLineAsync("200 DIGITAL_LIBRARY_SERVER_READY (Type HELP for command list)");
-
-                while (!cancellationToken.IsCancellationRequested && client.Connected)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (string.IsNullOrWhiteSpace(line)) break;
-
-                    LogMessage?.Invoke($"[Client {endpoint}] REQ: {line}");
-
-                    var response = await ProcessCommandAsync(line.Trim());
-                    await writer.WriteLineAsync(response);
-                    LogMessage?.Invoke($"[Server -> {endpoint}] RESP: {Truncate(response, 80)}");
-
-                    if (line.Trim().Equals("QUIT", StringComparison.OrdinalIgnoreCase))
-                    {
-                        break;
-                    }
-                }
+                if (_session != session || token.IsCancellationRequested) return;
+                session.Clients.Add(peer);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            ClientConnected?.Invoke(endpoint); ClientsChanged?.Invoke();
+            LogMessage?.Invoke($"Connected: {endpoint}");
+            while (!token.IsCancellationRequested)
             {
-                LogMessage?.Invoke($"[Client {endpoint}] Disconnected: {ex.Message}");
+                var line = await reader.ReadLineAsync(token);
+                if (line == null) break;
+                LogMessage?.Invoke($"[{endpoint}] {line}");
+                // Network access is read-only and excludes member-identifying loan details.
+                var response = line.Trim().StartsWith("OVERDUE", StringComparison.OrdinalIgnoreCase)
+                    ? "403 OVERDUE available in local authenticated GUI only"
+                    : await ProcessCommandAsync(line.Trim());
+                await peer.SendAsync(response, token);
+                if (line.Trim().Equals("QUIT", StringComparison.OrdinalIgnoreCase)) break;
             }
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { LogMessage?.Invoke($"[{endpoint}] Network error: {ex.Message}"); }
+        finally
+        {
+            lock (_gate) session.Clients.Remove(peer);
+            ClientsChanged?.Invoke(); LogMessage?.Invoke($"Disconnected: {endpoint}");
+        }
+    }
+    public async Task BroadcastAsync(string message)
+    {
+        Peer[] peers; CancellationToken token;
+        lock (_gate)
+        {
+            if (_session == null) throw new InvalidOperationException("Start the server first.");
+            peers = _session.Clients.ToArray(); token = _session.Cancellation.Token;
+        }
+        await Task.WhenAll(peers.Select(async peer =>
+        {
+            try { await peer.SendAsync("NOTICE " + message, token); }
+            catch (Exception ex) { LogMessage?.Invoke($"Broadcast failed: {ex.Message}"); }
+        }));
+        LogMessage?.Invoke($"Broadcast attempted to {peers.Length} clients.");
     }
 
     public async Task<string> ProcessCommandAsync(string commandLine)
@@ -138,7 +164,7 @@ public class LibraryNetworkServer
                     return "PONG 1.0 (Digital Library Server Online)";
 
                 case "HELP":
-                    return "COMMANDS: PING | SEARCH <query> | CHECK <isbn> | STATS | OVERDUE | QUIT";
+                    return "COMMANDS: PING | SEARCH <query> | CHECK <isbn> | STATS | QUIT (OVERDUE is local only)";
 
                 case "SEARCH":
                     if (string.IsNullOrWhiteSpace(arg))

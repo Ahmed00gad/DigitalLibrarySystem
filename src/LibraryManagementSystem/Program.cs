@@ -32,10 +32,15 @@ static class Program
 
         ApplicationConfiguration.Initialize();
 
-        // 1. Ensure SQLite database schema & seed users exist before login
+        // 1. Ensure SQL Server database schema & seed users exist before login
         var dbContext = new DatabaseContext("library.db");
         var dbInit = new DatabaseInitializer(dbContext);
-        dbInit.InitializeAsync().GetAwaiter().GetResult();
+        try { dbInit.InitializeAsync().GetAwaiter().GetResult(); }
+        catch (Microsoft.Data.SqlClient.SqlException ex)
+        {
+            MessageBox.Show("SQL Server connection/setup failed. Install SQL Server Express LocalDB and check the connection settings.\n\n" + ex.Message, "Database Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
 
         // 2. Main Login & Application Loop (supports Logout and Re-login)
         while (true)

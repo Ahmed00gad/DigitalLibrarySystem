@@ -34,11 +34,8 @@ public class NetworkProtocolTests
     [TestCleanup]
     public void Cleanup()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        if (File.Exists(_dbFile))
-        {
-            try { File.Delete(_dbFile); } catch { }
-        }
+        _server.Stop();
+        _context.DropTestDatabase();
     }
 
     [TestMethod]
@@ -87,5 +84,35 @@ public class NetworkProtocolTests
     {
         var response = await _server.ProcessCommandAsync("FOOBAR");
         Assert.IsTrue(response.StartsWith("400 UNKNOWN_COMMAND"));
+    }
+    [TestMethod]
+    public async Task TwoPersistentClients_CommandsBroadcastAndDisconnect()
+    {
+        _server.Start(0);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var a = new System.Net.Sockets.TcpClient();
+        using var b = new System.Net.Sockets.TcpClient();
+        await a.ConnectAsync("127.0.0.1", _server.Port, timeout.Token);
+        await b.ConnectAsync("127.0.0.1", _server.Port, timeout.Token);
+        using var ar = new StreamReader(a.GetStream());
+        using var br = new StreamReader(b.GetStream());
+        using var aw = new StreamWriter(a.GetStream()) { AutoFlush = true };
+        using var bw = new StreamWriter(b.GetStream()) { AutoFlush = true };
+        Assert.IsTrue((await ar.ReadLineAsync(timeout.Token))!.StartsWith("200"));
+        Assert.IsTrue((await br.ReadLineAsync(timeout.Token))!.StartsWith("200"));
+        await aw.WriteLineAsync("PING"); await bw.WriteLineAsync("HELP");
+        Assert.IsTrue((await ar.ReadLineAsync(timeout.Token))!.StartsWith("PONG"));
+        Assert.IsTrue((await br.ReadLineAsync(timeout.Token))!.Contains("SEARCH"));
+        Assert.AreEqual(2, _server.ClientCount);
+        await aw.WriteLineAsync("SEARCH Clean Code");
+        Assert.IsTrue((await ar.ReadLineAsync(timeout.Token))!.StartsWith("200 FOUND"));
+        await _server.BroadcastAsync("Library notice");
+        Assert.AreEqual("NOTICE Library notice", await ar.ReadLineAsync(timeout.Token));
+        Assert.AreEqual("NOTICE Library notice", await br.ReadLineAsync(timeout.Token));
+        await aw.WriteLineAsync("QUIT");
+        Assert.AreEqual("200 GOODBYE", await ar.ReadLineAsync(timeout.Token));
+        Assert.IsNull(await ar.ReadLineAsync(timeout.Token));
+        await bw.WriteLineAsync("PING");
+        Assert.IsTrue((await br.ReadLineAsync(timeout.Token))!.StartsWith("PONG"));
     }
 }

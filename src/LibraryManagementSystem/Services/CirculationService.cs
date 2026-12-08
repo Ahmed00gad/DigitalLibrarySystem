@@ -68,14 +68,7 @@ public class CirculationService : ICirculationService
             throw new ValidationException($"Member '{member.FullName}' has active overdue books with unpaid fines. Please return overdue books first.");
         }
 
-        // 5. Decrement available copies
-        var adjusted = await _bookRepository.AdjustCopiesAvailableAsync(bookId, -1);
-        if (!adjusted)
-        {
-            throw new BookNotAvailableException(book.Id, book.Title);
-        }
-
-        // 6. Create Loan
+        // Update inventory and insert the loan in one database transaction.
         var loan = new Loan
         {
             BookId = bookId,
@@ -86,7 +79,7 @@ public class CirculationService : ICirculationService
             Notes = notes ?? string.Empty
         };
 
-        var loanId = await _loanRepository.AddAsync(loan);
+        var loanId = await _loanRepository.BorrowAtomicallyAsync(loan);
         loan.Id = loanId;
         loan.BookTitle = book.Title;
         loan.BookISBN = book.ISBN;
@@ -113,11 +106,7 @@ public class CirculationService : ICirculationService
         var returnDate = DateTime.Today;
         var fine = _fineCalculator.CalculateFine(loan.DueDate, returnDate, membershipType);
 
-        // Record return in database
-        await _loanRepository.RecordReturnAsync(loanId, returnDate, fine, finePaid);
-
-        // Increment available copies
-        await _bookRepository.AdjustCopiesAvailableAsync(loan.BookId, 1);
+        await _loanRepository.ReturnAtomicallyAsync(loanId, loan.BookId, returnDate, fine, finePaid, notes);
 
         loan.IsReturned = true;
         loan.ReturnDate = returnDate;
